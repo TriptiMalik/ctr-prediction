@@ -1,0 +1,45 @@
+{
+  "title": "CTR service",
+  "uid": "ctr-service",
+  "schemaVersion": 39,
+  "refresh": "10s",
+  "time": {"from": "now-1h", "to": "now"},
+  "panels": [
+    {"type": "timeseries", "title": "Requests / s by endpoint", "gridPos": {"x": 0, "y": 0, "w": 8, "h": 8},
+     "datasource": {"type": "prometheus", "uid": "prom"},
+     "targets": [{"expr": "sum by (endpoint) (rate(ctr_requests_total[1m]))", "legendFormat": "{{endpoint}}"}]},
+    {"type": "timeseries", "title": "Model latency p50 / p99 (ms)", "gridPos": {"x": 8, "y": 0, "w": 8, "h": 8},
+     "datasource": {"type": "prometheus", "uid": "prom"},
+     "fieldConfig": {"defaults": {"unit": "ms", "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 10}]}}},
+     "targets": [
+       {"expr": "1000 * histogram_quantile(0.5, sum by (le) (rate(ctr_request_latency_seconds_bucket[1m])))", "legendFormat": "p50"},
+       {"expr": "1000 * histogram_quantile(0.99, sum by (le) (rate(ctr_request_latency_seconds_bucket[1m])))", "legendFormat": "p99"}]},
+    {"type": "timeseries", "title": "Mean predicted CTR", "gridPos": {"x": 16, "y": 0, "w": 8, "h": 8},
+     "datasource": {"type": "prometheus", "uid": "prom"},
+     "targets": [{"expr": "rate(ctr_predicted_ctr_sum[5m]) / rate(ctr_predicted_ctr_count[5m])", "legendFormat": "mean pCTR"}]},
+    {"type": "bargauge", "title": "Feature drift: PSI (latest daily run)", "gridPos": {"x": 0, "y": 8, "w": 12, "h": 12},
+     "datasource": {"type": "prometheus", "uid": "prom"},
+     "options": {"orientation": "horizontal", "displayMode": "gradient", "reduceOptions": {"calcs": ["lastNotNull"]}},
+     "fieldConfig": {"defaults": {"min": 0, "max": 0.5, "thresholds": {"mode": "absolute", "steps": [
+       {"color": "green", "value": null}, {"color": "yellow", "value": 0.1}, {"color": "red", "value": 0.25}]}}},
+     "targets": [{"expr": "topk(15, ctr_feature_psi)", "legendFormat": "{{feature}}", "instant": true}]},
+    {"type": "stat", "title": "Prediction PSI", "gridPos": {"x": 12, "y": 8, "w": 4, "h": 6},
+     "datasource": {"type": "prometheus", "uid": "prom"},
+     "fieldConfig": {"defaults": {"decimals": 3, "thresholds": {"mode": "absolute", "steps": [
+       {"color": "green", "value": null}, {"color": "yellow", "value": 0.1}, {"color": "red", "value": 0.25}]}}},
+     "targets": [{"expr": "ctr_prediction_psi"}]},
+    {"type": "stat", "title": "Live AUC (delayed labels)", "gridPos": {"x": 16, "y": 8, "w": 4, "h": 6},
+     "datasource": {"type": "prometheus", "uid": "prom"},
+     "fieldConfig": {"defaults": {"decimals": 4}},
+     "targets": [{"expr": "ctr_live_auc"}]},
+    {"type": "stat", "title": "Error rate", "gridPos": {"x": 20, "y": 8, "w": 4, "h": 6},
+     "datasource": {"type": "prometheus", "uid": "prom"},
+     "fieldConfig": {"defaults": {"unit": "percentunit", "decimals": 3}},
+     "targets": [{"expr": "sum(rate(ctr_errors_total[5m])) / clamp_min(sum(rate(ctr_requests_total[5m])), 1e-9)"}]},
+    {"type": "timeseries", "title": "Shadow model |champion - challenger| p50 / p90", "gridPos": {"x": 12, "y": 14, "w": 12, "h": 6},
+     "datasource": {"type": "prometheus", "uid": "prom"},
+     "targets": [
+       {"expr": "histogram_quantile(0.5, sum by (le) (rate(ctr_shadow_abs_diff_bucket[5m])))", "legendFormat": "p50"},
+       {"expr": "histogram_quantile(0.9, sum by (le) (rate(ctr_shadow_abs_diff_bucket[5m])))", "legendFormat": "p90"}]}
+  ]
+}

@@ -1,0 +1,154 @@
+# ---------------------------------------------------------------------------
+# CTR prediction: one config drives data, features, models, serving, monitoring
+# ---------------------------------------------------------------------------
+dataset: avazu            # avazu | criteo
+seed: 42
+
+paths:
+  raw: data/raw/avazu/train.csv        # Avazu "train" file (.csv or .gz). Criteo: data/raw/criteo/train.txt
+  processed: data/processed            # per-day Parquet partitions of the raw events
+  features: data/features              # featurized Parquet per experiment
+  artifacts: artifacts                 # model bundles (ONNX + featurizer + calibrator)
+  reports: reports                     # plots, comparison tables, drift reports
+  prediction_logs: logs/predictions    # JSONL, one file per event day
+  label_logs: logs/labels              # delayed click feedback (simulated by replay)
+
+# Fraction of rows to keep (hash of the row id, so it is deterministic).
+# Laptop: 0.05-0.1 of real Avazu (2-4M rows). Colab/Databricks: 1.0.
+sample_frac: 1.0
+
+# Time-based split. Units are the dataset's time grain (Avazu: hours, Criteo: days).
+# The LAST `test_units` go to test, the `valid_units` before them to validation,
+# everything earlier to training. Never a random split.
+split:
+  avazu:  {test_units: 24, valid_units: 24}
+  criteo: {test_units: 1,  valid_units: 1}
+
+datasets:
+  avazu:
+    label: click
+    id_col: id
+    time_col: hour                     # YYMMDDHH
+    time_grain: hour
+    categorical: [C1, banner_pos, site_id, site_domain, site_category, app_id, app_domain,
+                  app_category, device_id, device_ip, device_model, device_type,
+                  device_conn_type, C14, C15, C16, C17, C18, C19, C20, C21]
+    derived: [hour_of_day, day_of_week]
+    numeric: []
+    # Hashing trick for the very high-cardinality fields (bucket counts).
+    hashed: {device_id: 262144, device_ip: 262144}
+    # Cross features (hashed into cross_buckets each)
+    crosses: [[site_id, device_type], [app_id, device_type], [hour_of_day, device_type],
+              [banner_pos, site_category], [C14, device_conn_type], [site_id, app_id]]
+    cross_buckets: 131072
+    # log1p(training frequency) of the value: a classic "user activity" signal
+    count_features: [device_id, device_ip, device_model]
+  criteo:
+    label: label
+    id_col: null
+    time_col: null                     # Criteo Kaggle is ordered in time over 7 days
+    time_grain: day
+    days_in_file: 7
+    sep: "\t"
+    has_header: false
+    numeric: [I1, I2, I3, I4, I5, I6, I7, I8, I9, I10, I11, I12, I13]   # log1p transformed
+    categorical: [C1, C2, C3, C4, C5, C6, C7, C8, C9, C10, C11, C12, C13, C14, C15, C16,
+                  C17, C18, C19, C20, C21, C22, C23, C24, C25, C26]
+    derived: []
+    hashed: {C3: 262144, C4: 262144, C12: 262144, C16: 262144, C21: 262144, C24: 262144}
+    crosses: [[C1, C2], [C6, C9], [C14, C17]]
+    cross_buckets: 131072
+    count_features: []
+
+features:
+  min_count: 10            # values seen fewer times than this in train collapse into an OOV bucket
+
+training:
+  # Negative downsampling for big data; predictions are corrected with
+  # p / (p + (1 - p) / rate) so probabilities stay calibrated. 1.0 = off.
+  neg_sample_rate: 1.0
+  models: [lr, lgbm, deepfm]   # add dcnv2 to compare the second deep model
+
+models:
+  lr:
+    C: 0.05                # inverse L2 strength
+    max_iter: 30           # saga epochs
+    tol: 1.0e-4
+  lgbm:
+    num_boost_round: 1000
+    early_stopping_rounds: 30
+    learning_rate: 0.08
+    num_leaves: 127
+    min_data_in_leaf: 200
+    feature_fraction: 0.8
+    bagging_fraction: 0.8
+    bagging_freq: 1
+    lambda_l2: 1.0
+    max_cat_to_onehot: 4
+    cat_smooth: 20
+    min_data_per_group: 100
+    max_bin: 255
+  deepfm:
+    embed_dim: 16
+    mlp: [256, 128]
+    dropout: 0.1
+    lr: 0.001
+    weight_decay: 0.0
+    embed_l2: 1.0e-6
+    batch_size: 4096
+    epochs: 4
+    patience: 0             # CTR deep models overfit after ~1 epoch ("one-epoch phenomenon"): stop at the first worse epoch
+  dcnv2:
+    embed_dim: 16
+    cross_layers: 3
+    mlp: [256, 128]
+    dropout: 0.1
+    lr: 0.001
+    weight_decay: 0.0
+    embed_l2: 1.0e-6
+    batch_size: 4096
+    epochs: 4
+    patience: 0             # CTR deep models overfit after ~1 epoch ("one-epoch phenomenon"): stop at the first worse epoch
+
+calibration:
+  method: isotonic         # isotonic | platt | none
+  ece_bins: 20
+
+mlflow:
+  tracking_uri: sqlite:///mlflow.db
+  experiment: ctr-prediction
+  registered_model: ctr-model
+  champion_alias: champion
+  select_metric: test_ne_cal     # lower is better
+
+serving:
+  max_batch: 1000
+  log_predictions: true
+  shadow_bundle: null      # path to a challenger bundle scored in shadow mode
+
+monitoring:
+  top_k: 20                # categories tracked per feature (+ "other")
+  numeric_bins: 10
+  psi_warn: 0.10
+  psi_alert: 0.25
+  # Features that drive alerts / the retrain trigger; empty = all
+  watch: []
+  # Calendar features differ from a one-day reference by construction: report, never alert
+  ignore: [day_of_week, hour_of_day]
+
+retraining:
+  # Sliding window ending at the newest data (Avazu units = hours):
+  # [train_units][valid_units: early stopping + calibration][test_units: champion vs challenger]
+  train_units: 168
+  valid_units: 6
+  test_units: 12
+  min_improvement: 0.0     # challenger must beat champion NE by this much
+  trigger_psi: 0.25        # retrain when any feature's PSI or the prediction PSI exceeds this
+
+bidding:
+  value_per_click: 1.00    # advertiser value of one click (currency units)
+  market:
+    # Highest competing bid per impression ~ LogNormal around base CTR * value_per_click
+    sigma: 0.6
+    median_multiplier: 1.0
+  auction: second_price     # second_price | first_price
