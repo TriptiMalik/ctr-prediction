@@ -1,0 +1,16 @@
+[project]
+name = "ctr-prediction"
+version = "1.0.0"
+description = "End-to-end click-through-rate prediction: data pipeline, LR / LightGBM / DeepFM, calibration, ONNX serving, drift monitoring and retraining"
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+filterwarnings = ["ignore::DeprecationWarning", "ignore::UserWarning", "ignore::FutureWarning"]
+
+[tool.ruff]
+line-length = 120

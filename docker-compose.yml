@@ -1,0 +1,43 @@
+# docker compose up --build
+#   api        http://localhost:8000/docs
+#   mlflow     http://localhost:5000
+#   prometheus http://localhost:9090
+#   grafana    http://localhost:3000   (admin / admin, "CTR service" dashboard pre-provisioned)
+# Before starting: run `make train` so artifacts/bundles/latest_champion.txt exists,
+# then `make link-live` to point artifacts/live at the champion bundle.
+services:
+  api:
+    build: {context: ., dockerfile: docker/Dockerfile}
+    ports: ["8000:8000"]
+    environment:
+      CTR_MODEL: /models/live
+    volumes:
+      - ./artifacts/live:/models/live:ro
+      - ./logs:/app/logs
+      - ./reports:/app/reports
+    command: ["uvicorn", "ctr.serving.app:app_factory", "--factory", "--host", "0.0.0.0", "--port", "8000",
+              "--workers", "1", "--no-access-log"]
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v3.1.0
+    ports: ["5000:5000"]
+    volumes:
+      - ./mlflow.db:/mlflow/mlflow.db
+      - ./mlartifacts:/mlartifacts
+    command: mlflow server --backend-store-uri sqlite:////mlflow/mlflow.db --artifacts-destination /mlartifacts --host 0.0.0.0 --port 5000
+
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    ports: ["9090:9090"]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    image: grafana/grafana:11.1.0
+    ports: ["3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [prometheus]
